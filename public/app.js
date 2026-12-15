@@ -46,7 +46,7 @@ const showStatus = (message, error = false) => {
   clearTimeout(statusTimer);
   statusBox.textContent = message;
   statusBox.style.display = 'block';
-  statusBox.style.color = error ? '#b42318' : '#b7791f';
+  statusBox.style.color = error ? '#b42318' : '#15803d';
   statusTimer = setTimeout(() => { statusBox.textContent = ''; statusBox.style.display = 'none'; }, error ? 7000 : 5000);
 };
 
