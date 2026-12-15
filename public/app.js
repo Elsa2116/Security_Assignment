@@ -376,7 +376,7 @@ async function loadDashboard() {
   }
 }
 
-// Register through Better Auth; verification is delivered to the local Mailpit inbox.
+// Register through Better Auth; verification is delivered by the configured email provider.
 document.querySelector('#register').addEventListener('submit', async event => {
   event.preventDefault();
   try {
@@ -411,7 +411,7 @@ document.querySelector('#forgot-password').addEventListener('submit', async even
   event.preventDefault();
   try {
     await api('/api/auth/request-password-reset', { method: 'POST', body: JSON.stringify({ email: document.querySelector('#forgot-email').value, redirectTo: '/?reset=1' }) });
-    showStatus('If the account exists, a password reset link was sent. Check Mailpit during local development.');
+    showStatus('Password reset link sent successfully. Check your email.');
   } catch (error) {
     showStatus(error.message, true);
   }
