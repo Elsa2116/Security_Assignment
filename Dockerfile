@@ -12,9 +12,9 @@ RUN npm run build
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
-# The backup service invokes pg_dump/pg_restore; match the PostgreSQL 16 server
-# so newer client-only SQL settings cannot break isolated restore validation.
-RUN apk add --no-cache postgresql16-client \
+# The backup service invokes pg_dump/pg_restore. node:22-alpine currently uses
+# Alpine 3.22, whose repositories provide the PostgreSQL 17 client package.
+RUN apk add --no-cache postgresql17-client \
   && addgroup -S secureflow \
   && adduser -S secureflow -G secureflow
 COPY --from=build /app/package*.json ./
