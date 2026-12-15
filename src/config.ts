@@ -23,6 +23,7 @@ const parsedConfig = z.object({
   SMTP_PASSWORD: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   SMTP_USE_TLS: z.enum(['true', 'false']).default('true'),
+  BREVO_API_KEY: z.string().optional(),
   CAPTCHA_SECRET_KEY: z.string().optional(),
   CAPTCHA_SITE_KEY: z.string().optional(),
   HIBP_PASSWORD_CHECK: z.enum(['true', 'false']).default('false')
@@ -37,10 +38,10 @@ const parsedConfig = z.object({
   }
   // Production registration and password-reset mail must use an explicitly configured provider.
   if (value.NODE_ENV === 'production') {
-    for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'EMAIL_FROM'] as const) {
-      if (!value[key]?.trim()) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `Production ${key} is required` });
-    }
-    if (!value.SMTP_PORT) context.addIssue({ code: z.ZodIssueCode.custom, path: ['SMTP_PORT'], message: 'Production SMTP_PORT is required' });
+    if (!value.EMAIL_FROM?.trim()) context.addIssue({ code: z.ZodIssueCode.custom, path: ['EMAIL_FROM'], message: 'Production EMAIL_FROM is required' });
+    const hasBrevo = Boolean(value.BREVO_API_KEY?.trim());
+    const hasSmtp = Boolean(value.SMTP_HOST?.trim() && value.SMTP_USER?.trim() && value.SMTP_PASSWORD?.trim() && value.SMTP_PORT);
+    if (!hasBrevo && !hasSmtp) context.addIssue({ code: z.ZodIssueCode.custom, path: ['BREVO_API_KEY'], message: 'Configure BREVO_API_KEY or complete SMTP settings' });
     if (!value.CAPTCHA_SECRET_KEY?.trim() || !value.CAPTCHA_SITE_KEY?.trim()) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['CAPTCHA'], message: 'Production CAPTCHA_SITE_KEY and CAPTCHA_SECRET_KEY are required' });
     }
