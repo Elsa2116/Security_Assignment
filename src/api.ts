@@ -171,6 +171,49 @@ api.post('/admin/members/:userId/admit', requireAuth, async (req: AuthenticatedR
   }
 });
 
+// Reject a pending member without granting organization access; retain an auditable tombstone.
+api.post('/admin/members/:userId/reject', requireAuth, async (req: AuthenticatedRequest, res) => {
+  if (!(await requirePermission(req.user!.id, 'members:admit'))) return failure(res, req.requestId, 'FORBIDDEN', 'Member admission permission required', 403);
+  try {
+    const rejected = await withTransaction(async (client) => {
+      const profile = await client.query<{ name: string; email: string }>(`UPDATE app.user_profiles SET status='DELETED',updated_at=now() WHERE user_id=$1 AND status='PENDING_ADMISSION' RETURNING name,email_normalized AS email`, [req.params.userId]);
+      if (!profile.rowCount) throw new Error('MEMBER_NOT_PENDING');
+      await client.query('UPDATE app.user_roles SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [req.params.userId]);
+      await client.query('UPDATE public.session SET revoked_at=now() WHERE user_id=$1', [req.params.userId]).catch(() => undefined);
+      await appendAudit(client, { actorId: req.user!.id, action: 'member.reject', resourceType: 'user', resourceId: String(req.params.userId), outcome: 'success', correlationId: req.requestId });
+      return profile.rows[0];
+    });
+    return result(res, req.requestId, rejected);
+  } catch { return failure(res, req.requestId, 'REJECTION_FAILED', 'The member could not be rejected', 409); }
+});
+
+// Owner/admin delegation path: admit a verified pending member directly as an administrator with a recorded reason.
+api.post('/admin/members/:userId/admit-admin', requireAuth, async (req: AuthenticatedRequest, res) => {
+  if (!(await requirePermission(req.user!.id, 'members:admit'))) return failure(res, req.requestId, 'FORBIDDEN', 'Member admission permission required', 403);
+  const body = z.object({ organizationId: uuid, departmentId: uuid, reason: z.string().trim().min(10).max(2000) }).safeParse(req.body);
+  if (!body.success) return failure(res, req.requestId, 'VALIDATION_ERROR', 'Organization, department, and a reason are required', 422);
+  if (req.params.userId === req.user!.id) return failure(res, req.requestId, 'FORBIDDEN', 'You cannot promote yourself', 403);
+  try {
+    const promoted = await withTransaction(async (client) => {
+      const verified = await client.query<{ email_verified: boolean }>('SELECT email_verified FROM public."user" WHERE id=$1', [req.params.userId]);
+      if (verified.rows[0]?.email_verified !== true) throw new Error('EMAIL_NOT_VERIFIED');
+      const department = await client.query('SELECT id FROM app.departments WHERE id=$1 AND organization_id=$2', [body.data.departmentId, body.data.organizationId]);
+      if (!department.rowCount) throw new Error('DEPARTMENT_INVALID');
+      const profile = await client.query(`UPDATE app.user_profiles SET organization_id=$1,department_id=$2,status='ACTIVE',email_verified_at=now(),updated_at=now() WHERE user_id=$3 AND status='PENDING_ADMISSION' RETURNING user_id AS "userId",name,email_normalized AS email,status`, [body.data.organizationId, body.data.departmentId, req.params.userId]);
+      if (!profile.rowCount) throw new Error('MEMBER_NOT_PENDING');
+      const role = await client.query<{ id: string }>('SELECT id FROM app.roles WHERE code=\'ADMIN\' LIMIT 1');
+      if (!role.rowCount) throw new Error('ADMIN_ROLE_MISSING');
+      await client.query('INSERT INTO app.user_roles(user_id,role_id,assigned_by) VALUES ($1,$2,$3) ON CONFLICT (user_id,role_id) DO UPDATE SET revoked_at=NULL,assigned_by=EXCLUDED.assigned_by', [req.params.userId, role.rows[0].id, req.user!.id]);
+      await appendAudit(client, { actorId: req.user!.id, action: 'member.admit-admin', resourceType: 'user', resourceId: String(req.params.userId), outcome: 'success', correlationId: req.requestId, metadata: { organizationId: body.data.organizationId, departmentId: body.data.departmentId, reason: body.data.reason } });
+      return profile.rows[0];
+    });
+    return result(res, req.requestId, promoted);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : '';
+    return failure(res, req.requestId, code === 'EMAIL_NOT_VERIFIED' ? 'EMAIL_NOT_VERIFIED' : 'ADMIN_ADMISSION_FAILED', code === 'EMAIL_NOT_VERIFIED' ? 'The user must verify their email first' : 'The user could not be admitted as an administrator', 409);
+  }
+});
+
 // Admin approval queue includes requester and department context for review screens.
 api.get('/admin/requests', requireAuth, async (req: AuthenticatedRequest, res) => {
   if (!(await requirePermission(req.user!.id, 'requests:read_all'))) return failure(res, req.requestId, 'FORBIDDEN', 'Admin request access required', 403);
