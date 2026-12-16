@@ -74,6 +74,9 @@ async function getRegistrationCaptchaToken() {
 
 // Switch between the focused registration and sign-in states without duplicating pages.
 function showAuthForm(form) {
+  document.querySelector('#landing-page').hidden = true;
+  document.querySelector('#auth').classList.add('active');
+  document.querySelector('#public-actions').hidden = true;
   document.querySelector('#register').classList.toggle('hidden', form !== 'register');
   document.querySelector('#login').classList.toggle('hidden', form !== 'login');
   document.querySelector('#forgot-password').classList.toggle('hidden', form !== 'forgot-password');
@@ -83,6 +86,17 @@ function showAuthForm(form) {
   statusBox.textContent = '';
   statusBox.style.display = 'none';
 }
+
+function showLanding() {
+  document.querySelector('#landing-page').hidden = false;
+  document.querySelector('#auth').classList.remove('active');
+  document.querySelector('#public-actions').hidden = false;
+}
+
+document.querySelector('#header-signup').addEventListener('click', () => showAuthForm('register'));
+document.querySelector('#header-signin').addEventListener('click', () => showAuthForm('login'));
+document.querySelector('#landing-signup').addEventListener('click', () => showAuthForm('register'));
+document.querySelector('#landing-signin').addEventListener('click', () => showAuthForm('login'));
 
 // Switch workspace panels locally; authorization remains enforced by the API for every data operation.
 document.querySelectorAll('.nav-item').forEach(item => item.addEventListener('click', () => {
@@ -138,6 +152,8 @@ if (initialQuery.get('reset') === '1' && pendingResetToken) {
 } else if (initialQuery.get('invite')) {
   showAuthForm('register');
   window.history.replaceState({}, document.title, window.location.pathname);
+} else {
+  showLanding();
 }
 
 document.querySelector('#invite-admin-form')?.addEventListener('submit', async event => {
