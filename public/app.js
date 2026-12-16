@@ -97,6 +97,7 @@ document.querySelector('#header-signup').addEventListener('click', () => showAut
 document.querySelector('#header-signin').addEventListener('click', () => showAuthForm('login'));
 document.querySelector('#landing-signup').addEventListener('click', () => showAuthForm('register'));
 document.querySelector('#landing-signin').addEventListener('click', () => showAuthForm('login'));
+document.querySelector('#landing-cta-signup').addEventListener('click', () => showAuthForm('register'));
 
 // Switch workspace panels locally; authorization remains enforced by the API for every data operation.
 document.querySelectorAll('.nav-item').forEach(item => item.addEventListener('click', () => {
