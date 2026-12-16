@@ -4,7 +4,8 @@ import helmet from 'helmet';
 import crypto from 'node:crypto';
 import { auth } from './auth/better-auth.js';
 import { config } from './config.js';
-import { query } from './db/pool.js';
+import { query, withTransaction } from './db/pool.js';
+import { appendAudit } from './security/audit-chain.js';
 import { api } from './api.js';
 import { verifyCaptcha } from './security/captcha.js';
 import { isLoginLocked, recordLoginFailure, recordLoginSuccess } from './security/login-protection.js';
@@ -16,6 +17,26 @@ const app = express();
 // express-rate-limit can safely derive the real client IP from X-Forwarded-For.
 app.set('trust proxy', 1);
 const verificationResends = new Map<string, number>();
+
+const invitationHash = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
+
+async function linkAdminInvitation(userId: string, email: string, token: string) {
+  if (!token) return;
+  await query(`UPDATE app.admin_invitations SET user_id=$1 WHERE token_hash=$2 AND lower(email)=lower($3) AND accepted_at IS NULL AND expires_at>now()`, [userId, invitationHash(token), email]);
+}
+
+async function acceptAdminInvitation(userId: string, email: string, token: string) {
+  await withTransaction(async (client) => {
+    const found = await client.query<{ id: string; organization_id: string; department_id: string }>(`SELECT id,organization_id,department_id FROM app.admin_invitations WHERE lower(email)=lower($1) AND accepted_at IS NULL AND expires_at>now() AND (user_id=$2 OR token_hash=$3) ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [email, userId, token ? invitationHash(token) : '']);
+    if (!found.rowCount) return;
+    await client.query(`UPDATE app.user_profiles SET organization_id=$1,department_id=$2,status='ACTIVE',email_verified_at=now(),updated_at=now() WHERE user_id=$3`, [found.rows[0].organization_id, found.rows[0].department_id, userId]);
+    const role = await client.query<{ id: string }>('SELECT id FROM app.roles WHERE code=\'ADMIN\' LIMIT 1');
+    if (!role.rowCount) return;
+    await client.query('INSERT INTO app.user_roles(user_id,role_id,assigned_by) VALUES ($1,$2,$1) ON CONFLICT (user_id,role_id) DO UPDATE SET revoked_at=NULL', [userId, role.rows[0].id]);
+    await client.query('UPDATE app.admin_invitations SET accepted_at=now(),user_id=$1 WHERE id=$2', [userId, found.rows[0].id]);
+    await appendAudit(client, { actorId: userId, action: 'admin.invitation.accept', resourceType: 'admin_invitation', resourceId: found.rows[0].id, outcome: 'success', correlationId: crypto.randomUUID() });
+  });
+}
 
 // Check only the first five SHA-1 characters with HIBP's k-anonymity API; the password and full hash never leave this process.
 async function isBreachedPassword(password: string) {
@@ -117,11 +138,24 @@ app.all('/api/auth/{*splat}', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, s
     if (response.status >= 400) await recordLoginFailure(email, req.ip ?? 'unknown');
     else await recordLoginSuccess(email, req.ip ?? 'unknown');
   }
+  const responseBody = Buffer.from(await response.arrayBuffer());
+  if (response.ok && (req.path.endsWith('/sign-up/email') || req.path.endsWith('/sign-in/email'))) {
+    try {
+      const parsed = JSON.parse(responseBody.toString('utf8')) as { user?: { id?: string; email?: string } };
+      const userId = parsed.user?.id;
+      const email = parsed.user?.email ?? String(req.body?.email ?? '').trim().toLowerCase();
+      const inviteToken = typeof req.body?.inviteToken === 'string' ? req.body.inviteToken : '';
+      if (userId && email && req.path.endsWith('/sign-up/email')) await linkAdminInvitation(userId, email, inviteToken);
+      if (userId && email && req.path.endsWith('/sign-in/email')) await acceptAdminInvitation(userId, email, inviteToken);
+    } catch (error) {
+      console.error('invitation_processing_failed', { error: error instanceof Error ? error.message : 'unknown' });
+    }
+  }
   res.status(response.status);
   response.headers.forEach((value, key) => res.setHeader(key, value));
   // Better Auth owns this already-encoded response; preserve its status, headers, and body without rendering user HTML.
   // nosemgrep: javascript.express.security.audit.xss.direct-response-write.direct-response-write
-  res.send(Buffer.from(await response.arrayBuffer()));
+  res.send(responseBody);
 });
 
 // Convert parser and unexpected middleware failures into generic JSON; stack traces stay in server logs only.

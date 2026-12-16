@@ -8,6 +8,7 @@ import { AuthenticatedRequest, failure, requireAuth, requirePermission, requestC
 import { beginMfaEnrollment, confirmMfa, verifyMfa } from './security/mfa.js';
 import { revokeSession } from './security/tokens.js';
 import { emitSecurityEvent } from './observability/siem.js';
+import { config } from './config.js';
 
 const uuid = z.string().uuid();
 const requestSchema = z.object({ type: z.enum(['LEAVE','EQUIPMENT','SERVICE']), title: z.string().trim().min(1).max(160), description: z.string().max(4000).default(''), payload: z.record(z.string(), z.unknown()) });
@@ -211,6 +212,31 @@ api.post('/admin/members/:userId/admit-admin', requireAuth, async (req: Authenti
   } catch (error) {
     const code = error instanceof Error ? error.message : '';
     return failure(res, req.requestId, code === 'EMAIL_NOT_VERIFIED' ? 'EMAIL_NOT_VERIFIED' : 'ADMIN_ADMISSION_FAILED', code === 'EMAIL_NOT_VERIFIED' ? 'The user must verify their email first' : 'The user could not be admitted as an administrator', 409);
+  }
+});
+
+// Invite someone by email; they can register through the link and receive admin access after sign-in.
+api.post('/admin/invitations', requireAuth, async (req: AuthenticatedRequest, res) => {
+  if (!(await requirePermission(req.user!.id, 'members:admit'))) return failure(res, req.requestId, 'FORBIDDEN', 'Member administration required', 403);
+  const body = z.object({ email: z.string().email().transform(value => value.trim().toLowerCase()) }).safeParse(req.body);
+  if (!body.success) return failure(res, req.requestId, 'VALIDATION_ERROR', 'A valid email address is required', 422);
+  if (body.data.email === (await query<{ email: string }>('SELECT lower(email) AS email FROM public."user" WHERE id=$1', [req.user!.id])).rows[0]?.email) return failure(res, req.requestId, 'VALIDATION_ERROR', 'You cannot invite yourself', 422);
+  try {
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const invitation = await withTransaction(async (client) => {
+      const profile = await client.query<{ organization_id: string; department_id: string }>('SELECT organization_id,department_id FROM app.user_profiles WHERE user_id=$1 AND status=\'ACTIVE\'', [req.user!.id]);
+      if (!profile.rowCount || !profile.rows[0].organization_id || !profile.rows[0].department_id) throw new Error('PROFILE_NOT_ASSIGNED');
+      const inserted = await client.query<{ id: string }>(`INSERT INTO app.admin_invitations(email,token_hash,invited_by,organization_id,department_id,expires_at) VALUES ($1,$2,$3,$4,$5,now()+interval '72 hours') RETURNING id`, [body.data.email, tokenHash, req.user!.id, profile.rows[0].organization_id, profile.rows[0].department_id]);
+      const inviteUrl = new URL(`/?invite=${encodeURIComponent(token)}`, config.BETTER_AUTH_URL).toString();
+      await client.query('INSERT INTO app.outbox_events(event_type,payload) VALUES ($1,$2)', ['ADMIN_INVITATION', JSON.stringify({ email: body.data.email, url: inviteUrl })]);
+      await appendAudit(client, { actorId: req.user!.id, action: 'admin.invitation.create', resourceType: 'admin_invitation', resourceId: inserted.rows[0].id, outcome: 'success', correlationId: req.requestId, metadata: { email: body.data.email, expiresInHours: 72 } });
+      return { id: inserted.rows[0].id, email: body.data.email, expiresInHours: 72 };
+    });
+    return result(res, req.requestId, invitation, 201);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : '';
+    return failure(res, req.requestId, code === 'PROFILE_NOT_ASSIGNED' ? 'PROFILE_NOT_ASSIGNED' : 'INVITATION_FAILED', code === 'PROFILE_NOT_ASSIGNED' ? 'Assign your account to an organization and department first' : 'The invitation could not be sent', 409);
   }
 });
 

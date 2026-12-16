@@ -122,6 +122,8 @@ document.querySelector('#global-search').addEventListener('input', event => {
 // Verification and password-reset redirects return here with short-lived, non-sensitive navigation markers.
 const initialQuery = new URLSearchParams(window.location.search);
 let pendingResetToken = initialQuery.get('token');
+let pendingInviteToken = localStorage.getItem('secureflow.adminInvite') || initialQuery.get('invite') || '';
+if (initialQuery.get('invite')) localStorage.setItem('secureflow.adminInvite', pendingInviteToken);
 if (initialQuery.get('reset') === '1' && pendingResetToken) {
   showAuthForm('reset-password');
   window.history.replaceState({}, document.title, window.location.pathname);
@@ -133,7 +135,22 @@ if (initialQuery.get('reset') === '1' && pendingResetToken) {
   // Sign-out always returns to the sign-in form instead of the registration form.
   showAuthForm('login');
   window.history.replaceState({}, document.title, window.location.pathname);
+} else if (initialQuery.get('invite')) {
+  showAuthForm('register');
+  window.history.replaceState({}, document.title, window.location.pathname);
 }
+
+document.querySelector('#invite-admin-form')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    await api('/api/v1/admin/invitations', { method: 'POST', headers: csrfHeaders(), body: JSON.stringify({ email: document.querySelector('#invite-admin-email').value }) });
+    form.reset();
+    showStatus('Administrator invitation sent.');
+  } catch (error) { showStatus(error.message, true); } finally { button.disabled = false; }
+});
 
 // Load the organization security center from restricted PostgreSQL-backed admin endpoints.
 async function loadAdminSecurity() {
@@ -396,7 +413,8 @@ document.querySelector('#register').addEventListener('submit', async event => {
         email: document.querySelector('#reg-email').value,
         password,
         confirmPassword: confirmation,
-        captchaToken
+        captchaToken,
+        inviteToken: pendingInviteToken || undefined
       })
     });
     verificationEmail = data.user.email;
@@ -442,9 +460,12 @@ document.querySelector('#login').addEventListener('submit', async event => {
       method: 'POST',
       body: JSON.stringify({
         email: document.querySelector('#login-email').value,
-        password: document.querySelector('#login-password').value
+        password: document.querySelector('#login-password').value,
+        inviteToken: pendingInviteToken || undefined
       })
     });
+    localStorage.removeItem('secureflow.adminInvite');
+    pendingInviteToken = '';
     await loadDashboard();
   } catch (error) {
     if (error.code === 'EMAIL_NOT_VERIFIED') { verificationEmail = document.querySelector('#login-email').value.trim(); document.querySelector('#verification-email').textContent = verificationEmail; showAuthForm('verification-success'); resendAvailableAt = 0; document.querySelector('#resend-verification').disabled = false; } else showStatus(error.message, true);
