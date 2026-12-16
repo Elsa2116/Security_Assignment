@@ -407,7 +407,7 @@ async function loadDashboard() {
     }
   } catch (error) {
     if (error.code === 'MFA_REQUIRED') { showAuthForm('mfa-challenge'); showStatus('Enter your authenticator code to continue.'); }
-    else { showAuthForm('login'); showStatus(error.message || 'Your session could not be opened. Please sign in again.', true); }
+    else { showLanding(); }
   }
 }
 
@@ -529,5 +529,5 @@ document.querySelector('#request-form').addEventListener('submit', async event =
   }
 });
 
-// Attempt session restoration when the page opens; anonymous users remain on auth forms.
+// Attempt session restoration when the page opens; anonymous visitors remain on the public landing page.
 loadDashboard();
